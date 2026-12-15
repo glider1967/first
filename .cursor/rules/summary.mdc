@@ -1,0 +1,6 @@
+---
+alwaysApply: true
+---
+
+- このリポジトリはinterpolative decomposition butterfly factorization(IDBF)のFortran実装である
+- プロジェクトはfpmで管理されている

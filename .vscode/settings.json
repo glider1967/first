@@ -1,0 +1,8 @@
+{
+    "fortran.linter.modOutput": "~/first/.mod",
+    "fortran.linter.includePaths": [
+        "~/first/build/gfortran_*"
+    ],
+    "fortran.formatting.path": "~/first/.venv/bin/findent",
+    "fortran.fortls.path": "~/first/.venv/bin/fortls"
+}
