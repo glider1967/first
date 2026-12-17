@@ -1,15 +1,15 @@
-module id_rand_mod
+module interpolative_decomp_mod
     implicit none
     private
 
     enum, bind(c)
         enumerator :: row = 1, col = 2
     end enum
-    public :: id_rand, row, col
+    public :: interpolative_decomp, row, col
 
 contains
 
-subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, sk, rd)
+subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_smpl, adaptive_rank, mock_chebyshev)
     use misc, only: sample_fy
     use stdlib_kinds, only: dp
     use stdlib_sorting, only: sort
@@ -36,6 +36,9 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
     real(dp), intent(in), optional :: over_smpl
     ! Reduce the requested rank based on tol by default.
     logical, intent(in), optional :: adaptive_rank
+    ! If true, sample the opposite axis near Chebyshev–Lobatto nodes in index space.
+    ! The input order defines the grid; x and k values are labels. Default: random sampling.
+    logical, intent(in), optional :: mock_chebyshev
 
     ! idx and rd index the selected axis. sk holds the corresponding x or k labels.
     integer, intent(out) :: sk(:), rd(:), idx(:)
@@ -57,7 +60,7 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
         by_row = .false.
         axis_size = size(k)
     case default
-        error stop "id_rand: ax must be row or col"
+        error stop "interpolative_decomp: ax must be row or col"
     end select
 
     idx = 0
@@ -75,7 +78,7 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
             sample_limit = merge(size(k), size(x), by_row)
             nsample = min(sample_limit, int(rank * optval(over_smpl, 5.0_dp)))
             if (axis_size == 0 .or. nsample <= 0) then
-                if (size(rd) < axis_size) error stop "id_rand: output array too small"
+                if (size(rd) < axis_size) error stop "interpolative_decomp: output array too small"
                 if (by_row) then
                     allocate(T(axis_size, 0))
                 else
@@ -89,9 +92,13 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
                 block
                     integer, allocatable :: sample_indices(:)
 
-                    ! sample_fy samples from 0 through its first argument.
-                    sample_indices = sample_fy(sample_limit - 1, nsample) + 1
-                    call sort(sample_indices)
+                    if (optval(mock_chebyshev, .false.)) then
+                        sample_indices = mock_chebyshev_indices(sample_limit, nsample)
+                    else
+                        ! sample_fy samples from 0 through its first argument.
+                        sample_indices = sample_fy(sample_limit - 1, nsample) + 1
+                        call sort(sample_indices)
+                    end if
                     if (by_row) then
                         a_sub = transpose(fun(x, k(sample_indices)))
                     else
@@ -106,14 +113,14 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
             m = size(a_sub, 1)
             n = size(a_sub, 2)
             if (by_row .and. (m /= nsample .or. n /= axis_size)) &
-                error stop "id_rand: row ID requires fun to return one row per x and one column per sampled k"
-            if (n /= axis_size) error stop "id_rand: fun must return one column per entry of k"
+                error stop "interpolative_decomp: row ID requires fun to return one row per x and one column per sampled k"
+            if (n /= axis_size) error stop "interpolative_decomp: fun must return one column per entry of k"
         end block
 
         thin_dim = min(m, n)
         if (thin_dim == 0) then
             ! Only column ID can reach here: fun may return zero rows.
-            if (size(rd) < n) error stop "id_rand: output array too small"
+            if (size(rd) < n) error stop "interpolative_decomp: output array too small"
             rd(:n) = [(i, i=1, n)]
             allocate(T(0, n))
             return
@@ -140,7 +147,7 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
 
         nrhs = size(r, 2) - selected_rank
         if (size(idx) < selected_rank .or. size(sk) < selected_rank .or. size(rd) < nrhs) then
-            error stop "id_rand: output array too small"
+            error stop "interpolative_decomp: output array too small"
         end if
 
         if (selected_rank > 0 .and. nrhs > 0) then
@@ -151,7 +158,7 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
                 ld = size(r, 1, kind=ilp)
                 call trtrs('U', 'N', 'N', int(selected_rank, ilp), int(nrhs, ilp), &
                            r(:, :selected_rank), ld, r(:, selected_rank+1:), ld, info)
-                if (info /= 0_ilp) error stop "id_rand: triangular solve failed"
+                if (info /= 0_ilp) error stop "interpolative_decomp: triangular solve failed"
             end block
         end if
         idx(:selected_rank) = pivots(:selected_rank)
@@ -164,6 +171,30 @@ subroutine id_rand(fun, x, k, rank, tol, ax, over_smpl, adaptive_rank, T, idx, s
         end if
     end block
 
-end subroutine id_rand
+end subroutine interpolative_decomp
 
-end module id_rand_mod
+! Select ordered, distinct grid indices near the Chebyshev–Lobatto nodes.
+pure function mock_chebyshev_indices(n, nsample) result(indices)
+    use stdlib_kinds, only: dp
+    integer, intent(in) :: n, nsample ! 1 <= nsample <= n
+    integer :: indices(nsample)
+    real(dp), parameter :: half_pi = acos(0.0_dp)
+    real(dp) :: angle
+    integer :: j, nearest
+
+    if (nsample == 1) then
+        indices(1) = 1 + (n - 1) / 2
+        return
+    end if
+
+    indices(1) = 1
+    indices(nsample) = n
+    do j = 2, nsample - 1
+        angle = half_pi * real(j - 1, dp) / real(nsample - 1, dp)
+        nearest = 1 + nint(real(n - 1, dp) * sin(angle)**2)
+        ! Skip used indices and reserve enough points for the remaining nodes.
+        indices(j) = max(indices(j - 1) + 1, min(nearest, n - (nsample - j)))
+    end do
+end function mock_chebyshev_indices
+
+end module interpolative_decomp_mod

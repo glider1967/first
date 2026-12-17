@@ -1,11 +1,11 @@
-module test_id_rand
+module test_interpolative_decomp
    use, intrinsic :: iso_fortran_env, only: error_unit
-   use id_rand_mod, only: id_rand, row, col
+   use interpolative_decomp_mod, only: interpolative_decomp, row, col
    use stdlib_kinds, only: dp
    use testdrive, only: check, error_type, new_unittest, unittest_type
    implicit none
    private
-   public :: collect_id_rand
+   public :: collect_interpolative_decomp
 
    integer, parameter :: x(*) = [1, 2, 3, 4, 5, 6, 7, 8]
    integer, parameter :: k(*) = [2, 4, 6, 8, 10]
@@ -18,7 +18,7 @@ module test_id_rand
 
 contains
 
-   subroutine collect_id_rand(testsuite)
+   subroutine collect_interpolative_decomp(testsuite)
       type(unittest_type), allocatable, intent(out) :: testsuite(:)
       integer :: seed_size
       integer, allocatable :: seed(:)
@@ -32,6 +32,9 @@ contains
 
       testsuite = [new_unittest("adaptive rank and reconstruction", test_adaptive), &
                    new_unittest("sampled rows and reconstruction", test_sampled), &
+                   new_unittest("mock-Chebyshev rows for column ID", test_mock_column), &
+                   new_unittest("mock-Chebyshev columns for row ID", test_mock_row), &
+                   new_unittest("mock-Chebyshev sample count boundaries", test_mock_counts), &
                    new_unittest("no redundant columns", test_no_redundant), &
                    new_unittest("empty row input", test_empty), &
                    new_unittest("requested rank zero", test_zero_rank), &
@@ -40,7 +43,7 @@ contains
                    new_unittest("row ID sampled columns and reconstruction", test_row_sampled), &
                    new_unittest("row ID with no redundant rows", test_row_no_redundant), &
                    new_unittest("row ID with empty input", test_row_empty)]
-   end subroutine collect_id_rand
+   end subroutine collect_interpolative_decomp
 
    subroutine test_adaptive(error)
       type(error_type), allocatable, intent(out) :: error
@@ -48,7 +51,7 @@ contains
       integer :: idx(size(k)), sk(size(k)), rd(size(k))
 
       ! The unperturbed kernel has rank two; tol should reject the noise.
-      call id_rand(kernel, x, k, 4, tol, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x, k, 4, tol, T=T, idx=idx, sk=sk, rd=rd)
       call check_interpolation(error, k, T, idx, sk, rd)
    end subroutine test_adaptive
 
@@ -59,8 +62,8 @@ contains
 
       if (allocated(sampled_rows)) deallocate(sampled_rows)
       ! A tolerance of one would reject the first pivot in adaptive mode.
-      call id_rand(sampling_kernel, x, k, 2, 1.0_dp, ax=col, over_smpl=1.5_dp, adaptive_rank=.false., &
-                   T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(sampling_kernel, x, k, 2, 1.0_dp, ax=col, over_smpl=1.5_dp, &
+                                adaptive_rank=.false., T=T, idx=idx, sk=sk, rd=rd)
       call check(error, allocated(sampled_rows), "The sampled kernel was not called")
       if (allocated(error)) return
       call print_matrix("A_sampled", kernel(sampled_rows, k))
@@ -73,12 +76,76 @@ contains
       call check_interpolation(error, k, T, idx, sk, rd)
    end subroutine test_sampled
 
+   subroutine test_mock_column(error)
+      type(error_type), allocatable, intent(out) :: error
+      real(dp), allocatable :: T(:,:)
+      integer :: idx(size(k)), sk(size(k)), rd(size(k))
+
+      call interpolative_decomp(sampling_kernel, x, k, 2, tol, ax=col, over_smpl=2.0_dp, &
+                                T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call check_mock_grid(error, x([1, 3, 6, 8]), k)
+      if (allocated(error)) return
+      call check_interpolation(error, k, T, idx, sk, rd)
+   end subroutine test_mock_column
+
+   subroutine test_mock_row(error)
+      type(error_type), allocatable, intent(out) :: error
+      real(dp), allocatable :: T(:,:)
+      integer :: idx(size(x)), sk(size(x)), rd(size(x))
+
+      call interpolative_decomp(sampling_kernel, x, k, 2, tol, ax=row, over_smpl=2.0_dp, &
+                                T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call check_mock_grid(error, x, k([1, 2, 4, 5]))
+      if (allocated(error)) return
+      call check_row_interpolation(error, x, T, idx, sk, rd)
+   end subroutine test_mock_row
+
+   subroutine test_mock_counts(error)
+      type(error_type), allocatable, intent(out) :: error
+      real(dp), allocatable :: T(:,:)
+      integer :: idx(size(k)), sk(size(k)), rd(size(k))
+
+      call interpolative_decomp(sampling_kernel, x, k, 1, tol, over_smpl=1.0_dp, &
+                                T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call check_mock_grid(error, x(4:4), k)
+      if (allocated(error)) return
+
+      ! At this density, rounding the Lobatto nodes alone duplicates both endpoints.
+      call interpolative_decomp(sampling_kernel, x, k, 2, tol, over_smpl=3.5_dp, &
+                                T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call check(error, size(sampled_rows) == 7, "Expected seven samples despite rounded collisions")
+      if (allocated(error)) return
+      call check(error, sampled_rows(1) == x(1) .and. sampled_rows(7) == x(size(x)) .and. &
+                        all(sampled_rows(:6) < sampled_rows(2:)), "Samples must be distinct and retain both endpoints")
+      if (allocated(error)) return
+      call print_matrix("A_sampled", kernel(sampled_rows, sampled_columns))
+
+      call interpolative_decomp(sampling_kernel, x, k, 2, tol, over_smpl=4.0_dp, &
+                                T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call check_mock_grid(error, x, k)
+   end subroutine test_mock_counts
+
+   subroutine check_mock_grid(error, expected_rows, expected_columns)
+      type(error_type), allocatable, intent(out) :: error
+      integer, intent(in) :: expected_rows(:), expected_columns(:)
+
+      call check(error, allocated(sampled_rows) .and. allocated(sampled_columns), "The sampled kernel was not called")
+      if (allocated(error)) return
+      call check(error, size(sampled_rows) == size(expected_rows) .and. size(sampled_columns) == size(expected_columns), &
+                 "Unexpected mock-Chebyshev grid shape")
+      if (allocated(error)) return
+      call check(error, all(sampled_rows == expected_rows) .and. all(sampled_columns == expected_columns), &
+                 "Unexpected mock-Chebyshev grid indices")
+      if (allocated(error)) return
+      call print_matrix("A_sampled", kernel(sampled_rows, sampled_columns))
+   end subroutine check_mock_grid
+
    subroutine test_no_redundant(error)
       type(error_type), allocatable, intent(out) :: error
       real(dp), allocatable :: T(:,:)
       integer :: idx(2), sk(2), rd(0)
 
-      call id_rand(kernel, x, k(:2), 4, tol, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x, k(:2), 4, tol, T=T, idx=idx, sk=sk, rd=rd)
       call check_interpolation(error, k(:2), T, idx, sk, rd)
    end subroutine test_no_redundant
 
@@ -87,7 +154,7 @@ contains
       real(dp), allocatable :: T(:,:)
       integer :: idx(size(k)), sk(size(k)), rd(size(k))
 
-      call id_rand(kernel, x(:0), k, 2, tol, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x(:0), k, 2, tol, T=T, idx=idx, sk=sk, rd=rd)
       call print_matrix("A", kernel(x(:0), k))
       call check_zero_rank(error, col, size(k), T, idx, sk, rd)
    end subroutine test_empty
@@ -98,11 +165,11 @@ contains
       integer :: idx(1), sk(1), rd(max(size(x), size(k)) + 1)
 
       call print_matrix("A", kernel(x, k))
-      call id_rand(kernel, x, k, 0, tol, ax=col, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x, k, 0, tol, ax=col, T=T, idx=idx, sk=sk, rd=rd)
       call check_zero_rank(error, col, size(k), T, idx, sk, rd)
       if (allocated(error)) return
 
-      call id_rand(kernel, x, k, 0, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x, k, 0, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
       call check_zero_rank(error, row, size(x), T, idx, sk, rd)
    end subroutine test_zero_rank
 
@@ -111,7 +178,7 @@ contains
       real(dp), allocatable :: T(:,:)
       integer :: idx(1), sk(1), rd(size(k))
 
-      call id_rand(kernel_no_rows, x, k, 2, tol, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel_no_rows, x, k, 2, tol, T=T, idx=idx, sk=sk, rd=rd)
       call print_matrix("A_sampled", kernel_no_rows(x, k))
       call check_zero_rank(error, col, size(k), T, idx, sk, rd)
    end subroutine test_no_kernel_rows
@@ -122,7 +189,7 @@ contains
       integer :: idx(size(x)), sk(size(x)), rd(size(x))
 
       ! Row indices must refer to the caller's ordering of x.
-      call id_rand(kernel, x(size(x):1:-1), k, 4, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x(size(x):1:-1), k, 4, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
       call check_row_interpolation(error, x(size(x):1:-1), T, idx, sk, rd)
    end subroutine test_row_adaptive
 
@@ -133,8 +200,8 @@ contains
 
       if (allocated(sampled_rows)) deallocate(sampled_rows)
       if (allocated(sampled_columns)) deallocate(sampled_columns)
-      call id_rand(sampling_kernel, x, k, 2, 1.0_dp, ax=row, over_smpl=1.5_dp, adaptive_rank=.false., &
-                   T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(sampling_kernel, x, k, 2, 1.0_dp, ax=row, over_smpl=1.5_dp, &
+                                adaptive_rank=.false., T=T, idx=idx, sk=sk, rd=rd)
       call check(error, allocated(sampled_rows) .and. allocated(sampled_columns), "The sampled kernel was not called")
       if (allocated(error)) return
       call check(error, size(sampled_rows) == size(x) .and. size(sampled_columns) == 3, &
@@ -155,7 +222,7 @@ contains
       real(dp), allocatable :: T(:,:)
       integer :: idx(2), sk(2), rd(0)
 
-      call id_rand(kernel, x(:2), k, 4, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x(:2), k, 4, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
       call check_row_interpolation(error, x(:2), T, idx, sk, rd)
    end subroutine test_row_no_redundant
 
@@ -164,12 +231,12 @@ contains
       real(dp), allocatable :: T(:,:)
       integer :: idx(size(x)), sk(size(x)), rd(size(x))
 
-      call id_rand(kernel, x, k(:0), 2, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x, k(:0), 2, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
       call print_matrix("A", kernel(x, k(:0)))
       call check_zero_rank(error, row, size(x), T, idx, sk, rd)
       if (allocated(error)) return
 
-      call id_rand(kernel, x(:0), k, 2, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
+      call interpolative_decomp(kernel, x(:0), k, 2, tol, ax=row, T=T, idx=idx, sk=sk, rd=rd)
       call print_matrix("A", kernel(x(:0), k))
       call check_zero_rank(error, row, 0, T, idx, sk, rd)
    end subroutine test_row_empty
@@ -246,7 +313,7 @@ contains
       call check(error, all(sk(:nsk) == points(idx(:nsk))), "Skeleton labels must match x at the pivot indices")
       if (allocated(error)) return
 
-      ! id_rand returns the QR coefficients; the row operator multiplies from the left.
+      ! The routine returns the QR coefficients; the row operator multiplies from the left.
       T_row = transpose(T)
       reconstructed = matmul(T_row, a(idx(:nsk),:))
       reference = a(rd(:nrd),:)
@@ -314,16 +381,16 @@ contains
       sampled_columns = kk
       a = kernel(xx, kk)
    end function sampling_kernel
-end module test_id_rand
+end module test_interpolative_decomp
 
-program check_id_rand
+program check_interpolative_decomp
    use, intrinsic :: iso_fortran_env, only: error_unit
    use testdrive, only: run_testsuite
-   use test_id_rand, only: collect_id_rand
+   use test_interpolative_decomp, only: collect_interpolative_decomp
    implicit none
    integer :: stat
 
    stat = 0
-   call run_testsuite(collect_id_rand, error_unit, stat)
+   call run_testsuite(collect_interpolative_decomp, error_unit, stat)
    if (stat /= 0) error stop 1
-end program check_id_rand
+end program check_interpolative_decomp
