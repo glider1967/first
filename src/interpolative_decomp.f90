@@ -33,6 +33,7 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
     real(dp), intent(in) :: tol
     ! Axis to interpolate: col (default) or row.
     integer(kind(row)), intent(in), optional :: ax
+    ! Oversampling factor for random sampling only.
     real(dp), intent(in), optional :: over_smpl
     ! Reduce the requested rank based on tol by default.
     logical, intent(in), optional :: adaptive_rank
@@ -72,11 +73,17 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
         real(dp), allocatable :: a_sub(:,:), q(:,:)
 
         block
-            integer :: sample_limit, nsample
+            integer :: len, nsample
+            logical :: use_mock_chebyshev
 
             ! Sample the axis opposite to the one being interpolated.
-            sample_limit = merge(size(k), size(x), by_row)
-            nsample = min(sample_limit, int(rank * optval(over_smpl, 5.0_dp)))
+            len = merge(size(k), size(x), by_row)
+            use_mock_chebyshev = optval(mock_chebyshev, .false.)
+            if (use_mock_chebyshev) then
+                nsample = min(len, rank)
+            else
+                nsample = min(len, int(rank * optval(over_smpl, 5.0_dp)))
+            end if
             if (axis_size == 0 .or. nsample <= 0) then
                 if (size(rd) < axis_size) error stop "interpolative_decomp: output array too small"
                 if (by_row) then
@@ -88,15 +95,15 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
                 return
             end if
 
-            if (nsample < sample_limit) then
+            if (nsample < len) then
                 block
                     integer, allocatable :: sample_indices(:)
 
-                    if (optval(mock_chebyshev, .false.)) then
-                        sample_indices = mock_chebyshev_indices(sample_limit, nsample)
+                    if (use_mock_chebyshev) then
+                        sample_indices = mock_chebyshev_indices(len, nsample)
                     else
                         ! sample_fy samples from 0 through its first argument.
-                        sample_indices = sample_fy(sample_limit - 1, nsample) + 1
+                        sample_indices = sample_fy(len - 1, nsample) + 1
                         call sort(sample_indices)
                     end if
                     if (by_row) then
@@ -106,9 +113,9 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
                     end if
                 end block
             else if (by_row) then
-                a_sub = transpose(fun(x, [k]))
+                a_sub = transpose(fun(x, k))
             else
-                a_sub = fun([x], k)
+                a_sub = fun(x, k)
             end if
             m = size(a_sub, 1)
             n = size(a_sub, 2)
@@ -174,26 +181,26 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
 end subroutine interpolative_decomp
 
 ! Select ordered, distinct grid indices near the Chebyshev–Lobatto nodes.
-pure function mock_chebyshev_indices(n, nsample) result(indices)
+pure function mock_chebyshev_indices(grid_size, nsample) result(indices)
     use stdlib_kinds, only: dp
-    integer, intent(in) :: n, nsample ! 1 <= nsample <= n
+    integer, intent(in) :: grid_size, nsample ! 1 <= nsample <= grid_size
     integer :: indices(nsample)
-    real(dp), parameter :: half_pi = acos(0.0_dp)
-    real(dp) :: angle
+    real(dp), parameter :: pi = acos(-1.0_dp)
+    real(dp) :: node
     integer :: j, nearest
 
     if (nsample == 1) then
-        indices(1) = 1 + (n - 1) / 2
+        indices(1) = 1 + (grid_size - 1) / 2
         return
     end if
 
     indices(1) = 1
-    indices(nsample) = n
+    indices(nsample) = grid_size
     do j = 2, nsample - 1
-        angle = half_pi * real(j - 1, dp) / real(nsample - 1, dp)
-        nearest = 1 + nint(real(n - 1, dp) * sin(angle)**2)
+        node = 0.5_dp * (1.0_dp - cos(pi * real(j - 1, dp) / real(nsample - 1, dp)))
+        nearest = 1 + nint(real(grid_size - 1, dp) * node)
         ! Skip used indices and reserve enough points for the remaining nodes.
-        indices(j) = max(indices(j - 1) + 1, min(nearest, n - (nsample - j)))
+        indices(j) = max(indices(j - 1) + 1, min(nearest, grid_size - (nsample - j)))
     end do
 end function mock_chebyshev_indices
 

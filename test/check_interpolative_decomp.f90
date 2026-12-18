@@ -81,7 +81,8 @@ contains
       real(dp), allocatable :: T(:,:)
       integer :: idx(size(k)), sk(size(k)), rd(size(k))
 
-      call interpolative_decomp(sampling_kernel, x, k, 2, tol, ax=col, over_smpl=2.0_dp, &
+      ! Mock-Chebyshev sampling uses rank, regardless of over_smpl.
+      call interpolative_decomp(sampling_kernel, x, k, 4, tol, ax=col, over_smpl=2.0_dp, &
                                 T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
       call check_mock_grid(error, x([1, 3, 6, 8]), k)
       if (allocated(error)) return
@@ -93,7 +94,7 @@ contains
       real(dp), allocatable :: T(:,:)
       integer :: idx(size(x)), sk(size(x)), rd(size(x))
 
-      call interpolative_decomp(sampling_kernel, x, k, 2, tol, ax=row, over_smpl=2.0_dp, &
+      call interpolative_decomp(sampling_kernel, x, k, 4, tol, ax=row, &
                                 T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
       call check_mock_grid(error, x, k([1, 2, 4, 5]))
       if (allocated(error)) return
@@ -105,14 +106,16 @@ contains
       real(dp), allocatable :: T(:,:)
       integer :: idx(size(k)), sk(size(k)), rd(size(k))
 
-      call interpolative_decomp(sampling_kernel, x, k, 1, tol, over_smpl=1.0_dp, &
-                                T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call interpolative_decomp(sampling_kernel, x, k, 1, tol, T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
       call check_mock_grid(error, x(4:4), k)
       if (allocated(error)) return
 
+      call interpolative_decomp(sampling_kernel, x, k, 2, tol, T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call check_mock_grid(error, x([1, size(x)]), k)
+      if (allocated(error)) return
+
       ! At this density, rounding the Lobatto nodes alone duplicates both endpoints.
-      call interpolative_decomp(sampling_kernel, x, k, 2, tol, over_smpl=3.5_dp, &
-                                T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
+      call interpolative_decomp(sampling_kernel, x, k, 7, tol, T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
       call check(error, size(sampled_rows) == 7, "Expected seven samples despite rounded collisions")
       if (allocated(error)) return
       call check(error, sampled_rows(1) == x(1) .and. sampled_rows(7) == x(size(x)) .and. &
@@ -120,7 +123,7 @@ contains
       if (allocated(error)) return
       call print_matrix("A_sampled", kernel(sampled_rows, sampled_columns))
 
-      call interpolative_decomp(sampling_kernel, x, k, 2, tol, over_smpl=4.0_dp, &
+      call interpolative_decomp(sampling_kernel, x, k, size(x) + 1, tol, &
                                 T=T, idx=idx, sk=sk, rd=rd, mock_chebyshev=.true.)
       call check_mock_grid(error, x, k)
    end subroutine test_mock_counts
