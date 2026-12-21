@@ -1,13 +1,10 @@
 name = "first"
 version = "0.1.0"
-license = "license"
-author = "glider"
-maintainer = "glider1967@protonmail.com"
-copyright = "Copyright 2026, glider"
+license = "MIT"
 
 [dependencies]
-stdlib="*"
+stdlib.git = "https://github.com/fortran-lang/stdlib"
+stdlib.branch = "stdlib-fpm"
 
 [dev-dependencies]
 test-drive.git = "https://github.com/fortran-lang/test-drive"
-test-drive.tag = "v0.4.0"
