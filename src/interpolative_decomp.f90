@@ -1,4 +1,5 @@
 module interpolative_decomp_mod
+    use stdlib_kinds, only: dp
     implicit none
     private
 
@@ -7,13 +8,20 @@ module interpolative_decomp_mod
     end enum
     public :: interpolative_decomp, row, col
 
+    type, public :: id_output
+        ! idx and rd index the selected axis. sk holds the corresponding x or k labels.
+        integer, allocatable :: idx(:), sk(:), rd(:)
+        ! Column ID: A(:,rd) ~= A(:,idx)*T. Row ID: transpose(A(rd,:)) ~= transpose(A(idx,:))*T.
+        ! T has shape (size(idx), size(rd)), except when row ID skips evaluating fun: (size(x), 0).
+        real(dp), allocatable :: T(:,:)
+    end type id_output
+
 contains
 
-subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_smpl, adaptive_rank, mock_chebyshev)
+subroutine interpolative_decomp(fun, x, k, rank, tol, output, ax, over_smpl, adaptive_rank, mock_chebyshev)
     use misc, only: sample_fy
-    use stdlib_kinds, only: dp
     use stdlib_sorting, only: sort
-    use stdlib_linalg, only: diag, qr
+    use stdlib_linalg, only: qr
     use stdlib_linalg_constants, only: ilp
     use stdlib_linalg_lapack, only: trtrs
     use stdlib_optval, only: optval
@@ -31,6 +39,8 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
     integer, intent(in) :: k(:)
     integer, intent(in) :: rank
     real(dp), intent(in) :: tol
+    ! All components are allocated on return, with no padding.
+    type(id_output), intent(out) :: output
     ! Axis to interpolate: col (default) or row.
     integer(kind(row)), intent(in), optional :: ax
     ! Oversampling factor for random sampling only.
@@ -40,13 +50,6 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
     ! If true, sample the opposite axis near Chebyshev–Lobatto nodes in index space.
     ! The input order defines the grid; x and k values are labels. Default: random sampling.
     logical, intent(in), optional :: mock_chebyshev
-
-    ! idx and rd index the selected axis. sk holds the corresponding x or k labels.
-    integer, intent(out) :: sk(:), rd(:), idx(:)
-    ! T normally has shape (number of skeletons, number of redundant entries).
-    ! For a row ID that returns before evaluating fun, T has shape (size(x), 0).
-    ! Column ID: A(:,rd) ~= A(:,idx)*T. Row ID: transpose(A(rd,:)) ~= transpose(A(idx,:))*T.
-    real(dp), allocatable, intent(out) :: T(:,:)
 
     integer :: selected_rank, axis_size
     logical :: by_row
@@ -63,10 +66,6 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
     case default
         error stop "interpolative_decomp: ax must be row or col"
     end select
-
-    idx = 0
-    sk = 0
-    rd = 0
 
     block
         integer :: m, n, thin_dim, i
@@ -85,13 +84,13 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
                 nsample = min(len, int(rank * optval(over_smpl, 5.0_dp)))
             end if
             if (axis_size == 0 .or. nsample <= 0) then
-                if (size(rd) < axis_size) error stop "interpolative_decomp: output array too small"
+                allocate(output%idx(0), output%sk(0))
+                output%rd = [(i, i=1, axis_size)]
                 if (by_row) then
-                    allocate(T(axis_size, 0))
+                    allocate(output%T(axis_size, 0))
                 else
-                    allocate(T(0, axis_size))
+                    allocate(output%T(0, axis_size))
                 end if
-                rd(:axis_size) = [(i, i=1, axis_size)]
                 return
             end if
 
@@ -127,9 +126,8 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
         thin_dim = min(m, n)
         if (thin_dim == 0) then
             ! Only column ID can reach here: fun may return zero rows.
-            if (size(rd) < n) error stop "interpolative_decomp: output array too small"
-            rd(:n) = [(i, i=1, n)]
-            allocate(T(0, n))
+            allocate(output%idx(0), output%sk(0), output%T(0, n))
+            output%rd = [(i, i=1, n)]
             return
         end if
 
@@ -153,9 +151,6 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
         integer :: nrhs
 
         nrhs = size(r, 2) - selected_rank
-        if (size(idx) < selected_rank .or. size(sk) < selected_rank .or. size(rd) < nrhs) then
-            error stop "interpolative_decomp: output array too small"
-        end if
 
         if (selected_rank > 0 .and. nrhs > 0) then
             block
@@ -168,13 +163,13 @@ subroutine interpolative_decomp(fun, x, k, rank, tol, T, idx, sk, rd, ax, over_s
                 if (info /= 0_ilp) error stop "interpolative_decomp: triangular solve failed"
             end block
         end if
-        idx(:selected_rank) = pivots(:selected_rank)
-        rd(:nrhs) = pivots(selected_rank+1:)
-        T = r(:selected_rank, selected_rank+1:)
+        output%idx = pivots(:selected_rank)
+        output%rd = pivots(selected_rank+1:)
+        output%T = r(:selected_rank, selected_rank+1:)
         if (by_row) then
-            sk(:selected_rank) = x(idx(:selected_rank))
+            output%sk = x(output%idx)
         else
-            sk(:selected_rank) = k(idx(:selected_rank))
+            output%sk = k(output%idx)
         end if
     end block
 
@@ -182,7 +177,6 @@ end subroutine interpolative_decomp
 
 ! Select ordered, distinct grid indices near the Chebyshev–Lobatto nodes.
 pure function mock_chebyshev_indices(grid_size, nsample) result(indices)
-    use stdlib_kinds, only: dp
     integer, intent(in) :: grid_size, nsample ! 1 <= nsample <= grid_size
     integer :: indices(nsample)
     real(dp), parameter :: pi = acos(-1.0_dp)
